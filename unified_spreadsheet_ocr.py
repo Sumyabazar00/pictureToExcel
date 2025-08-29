@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Unified Spreadsheet OCR Pipeline (fixed):
 - Ensures temp dir exists per-image (fixes missing temp files across multiple inputs)
@@ -29,7 +28,7 @@ LINE_WIDTH_MAX = 3
 LINE_HEIGHT_FRAC = 0.92
 LINE_THRESHOLD_RATIO = 0.6
 
-H_PROJ_THRESH = 0.01
+H_PROJ_THRESH = 0.0001
 MIN_ROW_HEIGHT = 4
 MARGIN = 1
 TESSERACT_PSM = 7
@@ -345,42 +344,72 @@ class SpreadsheetOCR:
         if not text:
             return text
         t = text.strip()
-
-        # ---- Column 5: normalize various 'ком' endings into '/ком/' ----
-        if col_idx == 5:
-            # If kom appears near the end, replace from the 'ком' to the end with '/ком/'
-            # This handles "ком", "ком/", "ком//", "ком /", etc.
-            if re.search(r'ком[^\u0400-\u052F]*$', t):
-                t = re.sub(r'ком[^\u0400-\u052F]*$', '/ком/', t)
-            # compress repeated slashes (safety)
-            t = re.sub(r'/+', '/', t)
-
-        # ---- Column 7: capture and preserve trailing 'гээ-2' (if present) ----
-        preserve_gee2 = False
-        if col_idx == 7:
-            m = re.search(r'(.*?гээ-2)\W*$', t)
-            if m:
-                # keep everything up to and including 'гээ-2'
-                t = m.group(1)
-                preserve_gee2 = True
-
-        # ---- Remove leading non-Cyrillic characters (allow a leading '/' only when valid) ----
-        t = re.sub(rf'^[^{_CYRIL_RANGE}/]+', '', t)
-        # If string starts with '/' but it's not followed by Cyrillic or the 'ком/' pattern, drop it
-        if t.startswith('/') and not re.match(rf'^/(ком/|[{_CYRIL_RANGE}])', t):
-            t = t[1:]
-
-        # ---- Trailing cleanup ----
-        if col_idx == 5 and t.endswith('/ком/'):
-            # ensure there isn't junk immediately before the '/ком/' (safety)
-            t = re.sub(rf'[^{_CYRIL_RANGE}]+/ком/$', '/ком/', t)
-        elif preserve_gee2:
-            # we explicitly preserved 'гээ-2' so skip the generic trailing removal (keeps '-2')
-            pass
-        else:
-            # default: remove trailing non-Cyrillic characters
-            t = re.sub(rf'[^{_CYRIL_RANGE}]+$', '', t)
         
+        old = 'ком'
+        maxreplace = 1
+        new = ''
+
+        # ---- Column 5 ----
+        #this replaces only the last occurence of ком so random words like интерком /ком/ doesn't become интер/ком/ /ком/
+        #see reply by Phil B for details https://stackoverflow.com/questions/2556108/rreplace-how-to-replace-the-last-occurrence-of-an-expression-in-a-string
+        if col_idx == 5:
+            if "ком/" in t:
+                new = 'ком/'
+            elif "ком /" in t:
+                new = 'ком /'
+            
+            t = ''.join( char for char in t if char not in r'."][)({}\|?:!;”“' )
+
+            while(t and (t[-1].isdigit() or t[-1] == "-" or t[-1] == "/" or t[-1] == ',')):
+                t = t[:-1]
+
+            if new != '':
+                t = new.join(t.rsplit(old, maxreplace))
+
+            t = t.replace("ком//", "ком/")
+            t = t.replace("ком/ /", "ком/")
+            t = t.replace("ком //", "ком /")
+            t = t.replace("ком / /", "ком /")
+            t = t.replace("адиагор", "адиатор")
+            t = t.replace("адиагар", "адиатор")
+            t = t.replace("адиаор", "адиатор")
+            t = t.replace("үрд радиатор", "урд радиатор")
+            t = t.replace("ЗЭйркон", "Эйркон")
+            t = t.replace("зир", "эйр")
+            t = t.replace("кондевишн", "кондейшн")
+            t = t.replace("үс ", "ус ")
+            t = t.replace(" үс", " ус")
+            t = t.replace("жаав", "жааз")
+            t = t.replace("эввӨлөрч", "зөөлөвч")
+            t = t.replace("Шш", "ш")
+            t = t.replace("шШ", "ш")
+            t = t.replace("темер", "төмөр")
+            t = t.replace("/жааз", "/жааз/")
+            t = t.replace("Л, Н", "/I, H/")
+            t = t.replace("/Ком", "/Ком/")
+            t = t.replace("элэгдэн", "элэгдэл")
+            if(t == "үс"):
+                t = "ус"
+                
+        # ---- Column 7 ----
+        if col_idx == 7:
+            t = ''.join( char for char in t if char not in r'.,"][)({}\|?:!;”“' )
+            
+            while(t and (t[-1].isdigit() or t[-1] == "-" or t[-1] == "/" or t[-1] == ',')):
+                if(t.endswith("-2")):
+                    break
+                t = t[:-1]
+
+            t = t.replace("Эстимэйг", "Эстимэйт")
+            t = t.replace("Эстимзйт", "Эстимэйт")
+            t = t.replace("Виннэрвай", "Виннэрвэй")
+            t = t.replace("Ассаэт", "Ассэт")
+            t = t.replace("Ванью", "Валью")
+            t = t.replace("ББанхХас", "БанХас")
+            t = t.replace("БанхХас", "БанХас")
+            t = t.replace("ББанХас", "БанХас")
+            t = t.replace("нзлгээ", "нэлгээ")
+            t = t.replace("ЭСТИМЕИТ", "ЭСТИМЕЙТ")
         return t
 
     def process_with_tesseract(self, img_path, bin_thresh=180, adaptive=False, adaptive_block=25, adaptive_C=10, psm=TESSERACT_PSM):
@@ -423,49 +452,118 @@ class SpreadsheetOCR:
         return results
 
     def process_spreadsheet(self, input_paths, output_path, det_dir=None, rec_dir=None, device="cpu",
-                          bin_thresh=180, adaptive=False, adaptive_block=25, adaptive_C=10, psm=TESSERACT_PSM):
+                        bin_thresh=180, adaptive=False, adaptive_block=25, adaptive_C=10, psm=TESSERACT_PSM):
+        """
+        Process each input image as its own mini-table (equalize rows per-image by padding with a single space ' ')
+        then append all image-tables vertically into one final Excel.
+        """
         if isinstance(input_paths, str):
             input_paths = [input_paths]
         print(f"Processing spreadsheets: {input_paths}")
         self._init_paddle_ocr(det_dir, rec_dir, device)
-        all_results = {}
-        for input_path in input_paths:
+
+        per_image_dfs = []
+
+        for img_idx, input_path in enumerate(input_paths, start=1):
             column_paths = self.extract_columns(input_path)
             if len(column_paths) != 8:
                 print(f"Warning: Expected 8 columns, found {len(column_paths)} for {input_path}")
+
+            # collect results for THIS image only
+            image_results = {}
+            for i in range(1, 9):
+                image_results[f'Column_{i}'] = []
+
             for i, col_path in enumerate(column_paths, 1):
                 print(f"Processing column {i} of {input_path}...")
                 if i in [5, 7]:
                     results = self.process_with_tesseract(col_path, bin_thresh, adaptive, adaptive_block, adaptive_C, psm)
                     if self.mongolian_clean:
                         results = [self._mongolian_edge_cleanup(r, i) for r in results]
-                    key = f'Column_{i}'
-                    all_results.setdefault(key, []).extend(results)
+                    image_results[f'Column_{i}'] = results
                 else:
+                    # Make the paddle call robust; if you previously commented this out, re-enable
                     results = self.process_with_paddle(col_path)
                     results = [self._clean_text(r) for r in results]
-                    key = f'Column_{i}'
-                    all_results.setdefault(key, []).extend(results)
-            # cleanup only files (don't rmdir temp dir)
+                    image_results[f'Column_{i}'] = results
+
+            # Equalize row counts for THIS image (pad shorter columns with a single space ' ')
+            counts = {k: len(v) for k, v in image_results.items()}
+            max_rows_img = max(counts.values()) if counts else 0
+
+            # If absolutely no rows detected for this image, create one visible blank row so image boundary is visible
+            if max_rows_img == 0:
+                max_rows_img = 1
+
+            for k, v in image_results.items():
+                if len(v) < max_rows_img:
+                    v.extend([' '] * (max_rows_img - len(v)))
+                    image_results[k] = v
+
+            # Build DataFrame for this image and rename columns to final names
+            df_img = pd.DataFrame(image_results)
+            ordered_columns = [f'Column_{i}' for i in range(1, 9)]
+            df_img = df_img[ordered_columns]
+
+            if len(FINAL_COLUMN_ORDER) == 8:
+                rename_map = {f'Column_{i+1}': FINAL_COLUMN_ORDER[i] for i in range(8)}
+                df_img = df_img.rename(columns=rename_map)
+                df_img = df_img[FINAL_COLUMN_ORDER]
+
+            # Debug summary for this image (helps trace misalignments)
+            print(f"[image {img_idx}] per-column counts: {counts}; created df shape: {df_img.shape}")
+
+            per_image_dfs.append(df_img)
+
+            # cleanup only files for this image (don't rmdir temp dir)
             self._cleanup_temp_files(column_paths)
-        self._create_excel_output(all_results, output_path)
+
+        # Concatenate all per-image dataframes vertically (preserve order)
+        if per_image_dfs:
+            final_df = pd.concat(per_image_dfs, ignore_index=True, sort=False)
+        else:
+            # create an empty dataframe with the final columns
+            final_df = pd.DataFrame(columns=FINAL_COLUMN_ORDER)
+
+        # Save final dataframe to Excel
+        self._create_excel_output(final_df, output_path)
         print(f"Excel file saved to: {output_path}")
 
-    def _create_excel_output(self, all_results, output_path):
-        max_rows = max(len(results) for results in all_results.values()) if all_results else 0
-        df_data = {}
-        for col_idx in range(1, 9):
-            key = f'Column_{col_idx}'
-            results = all_results.get(key, [])
-            padded_results = results + [''] * (max_rows - len(results))
-            df_data[key] = padded_results
-        df = pd.DataFrame(df_data)
-        ordered_columns = [f'Column_{i}' for i in range(1, 9)]
-        df = df[ordered_columns]
-        if len(FINAL_COLUMN_ORDER) == 8:
-            rename_map = {f'Column_{i+1}': FINAL_COLUMN_ORDER[i] for i in range(8)}
-            df = df.rename(columns=rename_map)
-            df = df[FINAL_COLUMN_ORDER]
+    def _create_excel_output(self, df_or_results, output_path):
+        """
+        Save final output. Accepts either:
+        - a pre-built pandas.DataFrame (preferred), or
+        - the legacy all_results dict (kept for compatibility).
+        """
+        # If user passed a DataFrame (new flow), write it directly
+        if isinstance(df_or_results, pd.DataFrame):
+            df = df_or_results.copy()
+        else:
+            # Backwards compatibility: df_or_results is the old all_results dict
+            all_results = df_or_results
+            max_rows = max(len(results) for results in all_results.values()) if all_results else 0
+            df_data = {}
+            for col_idx in range(1, 9):
+                key = f'Column_{col_idx}'
+                results = all_results.get(key, [])
+                padded_results = results + [' '] * (max_rows - len(results))
+                df_data[key] = padded_results
+            df = pd.DataFrame(df_data)
+            ordered_columns = [f'Column_{i}' for i in range(1, 9)]
+            df = df[ordered_columns]
+            if len(FINAL_COLUMN_ORDER) == 8:
+                rename_map = {f'Column_{i+1}': FINAL_COLUMN_ORDER[i] for i in range(8)}
+                df = df.rename(columns=rename_map)
+                df = df[FINAL_COLUMN_ORDER]
+
+        # final safety: ensure exact column order exists in output
+        for col in FINAL_COLUMN_ORDER:
+            if col not in df.columns:
+                df[col] = ' '
+
+        df = df[FINAL_COLUMN_ORDER]
+
+        # Write to Excel
         df.to_excel(output_path, index=False, engine='openpyxl')
 
     def _cleanup_temp_files(self, column_paths):
